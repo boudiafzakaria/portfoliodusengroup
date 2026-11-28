@@ -204,8 +204,8 @@ def build_materials():
                           coat=1.0, coat_rough=0.035),
         "red_dark": principled("Robot_RedDark", (0.10, 0.002, 0.005), metallic=0.7, rough=0.3,
                                coat=0.7, coat_rough=0.06),
-        "red_bright": principled("Robot_RedBright", (0.72, 0.015, 0.025), metallic=0.15,
-                                 rough=0.22, coat=1.0),
+        "red_bright": principled("Robot_RedBright", (0.6, 0.01, 0.02), metallic=0.1,
+                                 rough=0.38, coat=0.25, coat_rough=0.2),
         "metal": principled("Robot_DarkMetal", (0.025, 0.025, 0.03), metallic=1.0, rough=0.28),
         "chrome": principled("Robot_Chrome", (0.85, 0.86, 0.9), metallic=1.0, rough=0.1),
         "visor": principled("Robot_Visor", (0.003, 0.006, 0.014), metallic=0.3, rough=0.03,
@@ -222,6 +222,10 @@ def build_materials():
                                estr=4.0),
         "red_haze": principled("Robot_RedHaze", (0.2, 0.0, 0.0), rough=0.2,
                                emission=(1.0, 0.05, 0.06), estr=1.6, alpha=0.45),
+        "seam_glow": principled("Robot_SeamGlow", (0.2, 0.0, 0.0), emission=(1.0, 0.22, 0.06),
+                                estr=7.0),
+        "red_mid": principled("Robot_RedMid", (0.22, 0.003, 0.008), metallic=0.5, rough=0.2,
+                              coat=1.0, coat_rough=0.02),
         "ring_core": principled("Robot_RingCore", (0, 0, 0), emission=(1.0, 0.55, 0.55), estr=6.0),
         "orb_core": principled("Robot_OrbCore", (0.92, 0.92, 0.94), rough=0.35,
                                emission=(1, 1, 1), estr=0.8),
@@ -541,82 +545,234 @@ def build_torso_shell(c, M):
     return [torso, bowl, band]
 
 
+def front_y(x, z, t=0.0):
+    """Y of the torso's front surface at (x, z), pushed outward by t."""
+    w, d = torso_half_width(z)
+    u = min(abs(x) / max(w, 1e-4), 0.999)
+    return -d * (1 - u ** TORSO_N) ** (1 / TORSO_N) - t
+
+
+def interp(pts, z):
+    """Piecewise-linear lookup in [(z, value), ...] sorted by z."""
+    if z <= pts[0][0]:
+        return pts[0][1]
+    for (z0, a), (z1, b) in zip(pts[:-1], pts[1:]):
+        if z0 <= z <= z1:
+            return a + (b - a) * (z - z0) / (z1 - z0)
+    return pts[-1][1]
+
+
+# half-width of the front bib (the raised V-shaped plate) by height, measured from the close-up
+BIB_HALF = [(-0.6, 0.2), (-0.56, 0.28), (-0.5, 0.315), (0.2, 0.405), (0.27, 0.5), (0.81, 0.675),
+            (0.9, 0.69)]
+BIB_Z0 = -0.6
+
+
+def bib_top(x):
+    """Top edge of the bib dips around the neck."""
+    return 0.9 - 0.09 * max(0.0, 1 - (x / 0.42) ** 2)
+
+
+def rrect_fns(cx, cz, hw, hh, r):
+    """x-range functions of a rounded rectangle in the (x, z) front plane."""
+    def half(z):
+        dz = max(0.0, abs(z - cz) - (hh - r))
+        return hw - r + math.sqrt(max(r * r - dz * dz, 0.0))
+    return (lambda z: cx - half(z)), (lambda z: cx + half(z)), cz - hh, cz + hh
+
+
+def bm_conform_patch(xl, xr, z0, z1, t, ztop=None, nu=36, nv=36):
+    """Single-sided grid hugging the torso front between x=xl(z)..xr(z), z0..z1 (normal -Y)."""
+    bm = bmesh.new()
+    grid = []
+    for i in range(nv + 1):
+        v = i / nv
+        row = []
+        for j in range(nu + 1):
+            u = j / nu
+            z = z0 + (z1 - z0) * v
+            x = xl(z) + (xr(z) - xl(z)) * u
+            if ztop and i == nv:
+                z = ztop(x)
+                x = xl(z) + (xr(z) - xl(z)) * u
+            elif ztop:
+                zt = ztop(x)
+                z = z0 + (zt - z0) * v
+                x = xl(z) + (xr(z) - xl(z)) * u
+            row.append(bm.verts.new((x, front_y(x, z, t), z)))
+        grid.append(row)
+    for i in range(nv):
+        for j in range(nu):
+            bm.faces.new((grid[i][j], grid[i][j + 1], grid[i + 1][j + 1], grid[i + 1][j]))
+    return bm
+
+
+def shell_panel(name, coll, mat, bm, thickness, bevel=0.012):
+    """Mesh from a conformal patch, thickened outward with Solidify and edge-rounded with Bevel."""
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    for p in me.polygons:
+        p.use_smooth = True
+    ob = bpy.data.objects.new(name, me)
+    coll.objects.link(ob)
+    me.materials.append(mat)
+    so = ob.modifiers.new("Solidify", "SOLIDIFY")
+    so.thickness = thickness
+    so.offset = 1.0
+    so.use_even_offset = True
+    bv = ob.modifiers.new("Bevel", "BEVEL")
+    bv.width = bevel
+    bv.segments = 3
+    bv.limit_method = "ANGLE"
+    bv.angle_limit = rad(40)
+    bv.harden_normals = True
+    return ob
+
+
+def surf_pts(xz, t):
+    return [(x, front_y(x, z, t), z) for x, z in xz]
+
+
+def rrect_outline(cx, cz, hw, hh, r, n=12):
+    pts = []
+    for (qx, qz, a0) in ((hw - r, hh - r, 0), (-(hw - r), hh - r, 90), (-(hw - r), -(hh - r), 180),
+                         (hw - r, -(hh - r), 270)):
+        for k in range(n + 1):
+            a = rad(a0 + 90 * k / n)
+            pts.append((cx + qx + r * math.cos(a), cz + qz + r * math.sin(a)))
+    return pts
+
+
 def build_body(c, M, rig):
     B = c["Body"]
     parts = build_torso_shell(c, M)
+    T_BIB, TH_BIB = 0.004, 0.05
+    bib_front = T_BIB + TH_BIB
     # neck + collar clips
     parts.append(to_object("Body_Neck", bm_cylinder(0.34, 0.3, 64), B, M["metal"], (0, 0, 0.98)))
     parts.append(to_object("Body_Collar", bm_torus(0.36, 0.05, 96, 16), B, M["red_dark"],
                            (0, 0, 0.9)))
-    for k, a in enumerate((-125, -90, -55)):
+    for k, a in enumerate((-125, -55)):
         x, y = 0.4 * math.cos(rad(a)), 0.4 * math.sin(rad(a))
         parts.append(to_object(f"Body_CollarClip_{k}", bm_rounded_box(0.12, 0.08, 0.11, 0.03, 3),
                                B, M["red"], (x, y, 0.96), (0, 0, rad(a + 90))))
-    # shoulder yoke: raised plates sloping down to the shoulders
+
+    # --- front bib: V-shaped raised plate from the neck down between the light bars
+    bib = bm_conform_patch(lambda z: -interp(BIB_HALF, z), lambda z: interp(BIB_HALF, z),
+                           BIB_Z0, 0.9, T_BIB, ztop=bib_top, nu=48, nv=60)
+    parts.append(shell_panel("Body_Bib", B, M["red"], bib, TH_BIB, 0.016))
+    # glowing seam around the bib (light leaking from inside)
+    zs = [BIB_Z0 + (0.88 - BIB_Z0) * k / 40 for k in range(41)]
+    left = [(-interp(BIB_HALF, z) - 0.012, z) for z in reversed(zs)]
+    bottom = [(-0.12, BIB_Z0 - 0.012), (0.12, BIB_Z0 - 0.012)]
+    right = [(interp(BIB_HALF, z) + 0.012, z) for z in zs]
+    parts.append(tube("Body_BibSeam", B, M["seam_glow"],
+                      surf_pts(left[:-1] + bottom + right[1:], 0.02), 0.016))
+
+    # --- shoulder plates beside the bib, with clear acrylic rims on top
     for s, tag in ((1, "L"), (-1, "R")):
-        parts.append(to_object(f"Body_Yoke_{tag}", bm_rounded_box(0.5, 0.9, 0.16, 0.07, 5), B,
-                               M["red"], (s * 0.62, 0, 0.8), (0, s * rad(18), 0), sharp_angle=40))
-    # logo frame + recessed dark panel + wordmark
-    parts.append(to_object("Body_LogoFrame", bm_rounded_box(1.42, 0.12, 0.34, 0.06, 5), B,
-                           M["red"], (0, -0.5, 0.5), sharp_angle=40))
-    parts.append(to_object("Body_LogoPanel", bm_rounded_box(1.24, 0.08, 0.23, 0.05, 5), B,
-                           M["red_dark"], (0, -0.54, 0.5), sharp_angle=40))
-    parts.append(text_obj("Body_Logo_Text", "ooredoo", B, M["white"], 0.205, (-0.02, -0.585, 0.495)))
-    parts.append(to_object("Body_Logo_Degree", bm_torus(0.022, 0.008, 24, 8), B, M["white"],
-                           (0.39, -0.585, 0.545), (rad(90), 0, 0)))
-    # chest: raised tapered plate carrying the strips and badge
-    parts.append(to_object("Body_ChestPlate", bm_rounded_box(1.12, 0.16, 0.8, 0.07, 6, (0.62, 1.0)),
-                           B, M["red"], (0, -0.48, -0.08), sharp_angle=40))
-    parts.append(to_object("Body_ChestInset", bm_rounded_box(0.74, 0.1, 0.62, 0.05, 5, (0.62, 1.0)),
-                           B, M["red_dark"], (0, -0.52, -0.06), sharp_angle=40))
-    # glass side panels on the chest corners
+        lo = lambda z: interp(BIB_HALF, z) + 0.035
+        hi = lambda z: torso_half_width(z)[0] * 0.965
+        fx = (lambda z, lo=lo, hi=hi: lo(z)) if s > 0 else (lambda z, hi=hi: -hi(z))
+        gx = (lambda z, hi=hi: hi(z)) if s > 0 else (lambda z, lo=lo: -lo(z))
+        sp = bm_conform_patch(fx, gx, 0.32, 0.86, T_BIB, nu=24, nv=30)
+        parts.append(shell_panel(f"Body_ShoulderPlate_{tag}", B, M["red"], sp, 0.045, 0.014))
+        rim = [(s * 0.72, 0.875), (s * 0.8, 0.86), (s * 0.87, 0.8), (s * 0.9, 0.7), (s * 0.91, 0.55),
+               (s * 0.9, 0.4)]
+        parts.append(tube(f"Body_ShoulderRim_{tag}", B, M["glass_frost"], surf_pts(rim, 0.06), 0.045))
+        parts.append(tube(f"Body_ShoulderRimGlow_{tag}", B, M["white_glow"],
+                          surf_pts([(x, z - 0.005) for x, z in rim], 0.052), 0.006))
+
+    # --- logo cushion + wordmark
+    xl, xr, z0, z1 = rrect_fns(0, 0.47, 0.62, 0.135, 0.09)
+    lp = bm_conform_patch(xl, xr, z0, z1, bib_front, nu=48, nv=16)
+    parts.append(shell_panel("Body_LogoPanel", B, M["red_mid"], lp, 0.016, 0.02))
+    parts.append(tube("Body_LogoPanelRim", B, M["red"],
+                      surf_pts(rrect_outline(0, 0.47, 0.62, 0.135, 0.09), bib_front + 0.004),
+                      0.01, closed=True))
+    ty = front_y(0, 0.47, bib_front + 0.016) - 0.012
+    parts.append(text_obj("Body_Logo_Text", "ooredoo", B, M["white"], 0.205, (-0.02, ty, 0.465)))
+    parts.append(to_object("Body_Logo_Degree", bm_torus(0.02, 0.009, 24, 8), B, M["white"],
+                           (0.395, ty, 0.53), (rad(90), 0, 0)))
+
+    # --- white light bars set into the seam, converging downward
     for s, tag in ((1, "L"), (-1, "R")):
-        parts.append(to_object(f"Body_SideGlass_{tag}", bm_rounded_box(0.24, 0.06, 0.66, 0.025, 3,
-                                                                       (0.75, 1.0)),
-                               B, M["glass_frost"], (s * 0.71, -0.45, -0.02),
-                               (0, 0, s * rad(32)), sharp_angle=40))
-        parts.append(to_object(f"Body_SideGlassEdge_{tag}", bm_rounded_box(0.03, 0.03, 0.6, 0.012,
-                                                                           2), B, M["red_glow"],
-                               (s * 0.6, -0.5, -0.02), (0, 0, s * rad(32))))
-    # light strips: white bars hooking inward, joined by a red glow line
-    y = -0.6
-    for s, tag in ((1, "L"), (-1, "R")):
-        pts = [(s * 0.43, y, 0.25), (s * 0.43, y, -0.22), (s * 0.40, y, -0.37), (s * 0.31, y, -0.44)]
-        parts.append(tube(f"Body_Strip_{tag}", B, M["white_glow"], pts, 0.03))
+        zz = [0.2 - 0.7 * k / 12 for k in range(13)]
+        pts = surf_pts([(s * (interp(BIB_HALF, z) - 0.035), z) for z in zz], bib_front - 0.01)
+        if s > 0:
+            fx = lambda z: interp(BIB_HALF, z) - 0.078
+            gx = lambda z: interp(BIB_HALF, z) - 0.008
+        else:
+            fx = lambda z: -interp(BIB_HALF, z) + 0.008
+            gx = lambda z: -interp(BIB_HALF, z) + 0.078
+        fx_, gx_, z0, z1 = fx, gx, -0.5, 0.2
+        parts.append(shell_panel(f"Body_Strip_{tag}", B, M["white_glow"],
+                                 bm_conform_patch(fx_, gx_, z0, z1, bib_front, nu=6, nv=30),
+                                 0.012, 0.005))
         parts.append(tube(f"Body_StripHaze_{tag}", B, M["red_haze"],
-                          [(p[0], p[1] + 0.025, p[2]) for p in pts], 0.06))
+                          [(p[0], p[1] + 0.02, p[2]) for p in pts], 0.065))
     parts.append(tube("Body_StripBottom", B, M["red_glow"],
-                      [(-0.31, y, -0.445), (0, y, -0.455), (0.31, y, -0.445)], 0.018))
-    # 5G badge: red disc, white ring, knurled dark bezel
-    bc = Vector((0, -0.58, 0.07))
-    parts.append(to_object("Body_5G_Bezel", bm_cylinder(0.205, 0.05, 96), B, M["metal"], bc,
-                           (rad(90), 0, 0)))
-    for k in range(36):
-        a = 2 * math.pi * k / 36
-        parts.append(to_object(f"Body_5G_Knurl_{k:02d}", bm_rounded_box(0.026, 0.02, 0.026, 0.006, 2),
-                               B, M["chrome"] if k % 2 else M["metal"],
-                               bc + Vector((0.18 * math.cos(a), -0.03, 0.18 * math.sin(a))),
-                               (0, -a + rad(45), 0)))
-    parts.append(to_object("Body_5G_WhiteRing", bm_torus(0.152, 0.01, 96, 8), B, M["white"],
-                           bc + Vector((0, -0.04, 0)), (rad(90), 0, 0)))
-    parts.append(to_object("Body_5G_Disc", bm_cylinder(0.145, 0.06, 96), B, M["red_bright"],
-                           bc + Vector((0, -0.01, 0)), (rad(90), 0, 0)))
-    parts.append(text_obj("Body_5G_Text", "5G", B, M["white"], 0.17, bc + Vector((0, -0.045, -0.005)),
-                          weight=0.01))
-    # thruster ring at the bottom
+                      surf_pts([(-0.27, -0.53), (0, -0.56), (0.27, -0.53)], bib_front), 0.016))
+
+    # --- side windows: dark cavity, frosted glass cover, bright frame
+    for s, tag in ((1, "L"), (-1, "R")):
+        cx, cz, hw, hh = s * 0.715, -0.14, 0.11, 0.42
+        xl, xr, z0, z1 = rrect_fns(cx, cz, hw + 0.03, hh + 0.03, hw + 0.03)
+        parts.append(shell_panel(f"Body_WindowFrame_{tag}", B, M["red"],
+                                 bm_conform_patch(xl, xr, z0, z1, T_BIB, nu=16, nv=40), 0.03))
+        xl, xr, z0, z1 = rrect_fns(cx, cz, hw, hh, hw)
+        parts.append(shell_panel(f"Body_WindowCavity_{tag}", B, M["red_dark"],
+                                 bm_conform_patch(xl, xr, z0, z1, 0.036, nu=16, nv=40), 0.004))
+        parts.append(shell_panel(f"Body_WindowGlass_{tag}", B, M["glass_frost"],
+                                 bm_conform_patch(xl, xr, z0, z1, 0.05, nu=16, nv=40), 0.014))
+        parts.append(tube(f"Body_WindowRim_{tag}", B, M["chrome"],
+                          surf_pts(rrect_outline(cx, cz, hw + 0.012, hh + 0.012, hw + 0.012, 8),
+                                   0.05), 0.011, closed=True))
+
+    # --- 5G badge: red disc, white ring, two-row diamond knurl, dark bezel
+    bc = Vector((0, front_y(0, 0.07, bib_front), 0.07))
+    rot = (rad(90), 0, 0)
+    parts.append(to_object("Body_5G_Bezel", bm_cylinder(0.205, 0.05, 96), B, M["metal"],
+                           bc + Vector((0, -0.01, 0)), rot))
+    parts.append(to_object("Body_5G_BezelLip", bm_torus(0.2, 0.014, 96, 10), B, M["metal"],
+                           bc + Vector((0, -0.04, 0)), rot))
+    for row, (rr, n, off) in enumerate(((0.183, 44, 0.0), (0.16, 38, 0.5))):
+        for k in range(n):
+            a = 2 * math.pi * (k + off) / n
+            parts.append(to_object(f"Body_5G_Knurl_{row}_{k:02d}",
+                                   bm_rounded_box(0.017, 0.014, 0.017, 0.002, 1), B,
+                                   M["chrome"] if (k + row) % 2 else M["metal"],
+                                   bc + Vector((rr * math.cos(a), -0.04, rr * math.sin(a))),
+                                   (0, -a + rad(45), 0)))
+    parts.append(to_object("Body_5G_WhiteRing", bm_torus(0.138, 0.008, 96, 8), B, M["white"],
+                           bc + Vector((0, -0.045, 0)), rot))
+    parts.append(to_object("Body_5G_Disc", bm_cylinder(0.132, 0.08, 96), B, M["red_bright"],
+                           bc + Vector((0, -0.01, 0)), rot))
+    parts.append(text_obj("Body_5G_Text", "5G", B, M["white"], 0.19,
+                          bc + Vector((0, -0.055, -0.004)), weight=0.012))
+
+    # --- thruster ring at the bottom
     parts.append(to_object("Body_Nozzle", bm_cone(0.1, 0.15, 0.1, 64), B, M["metal"], (0, 0, -0.84)))
     parts.append(to_object("Body_NozzleGlow", bm_torus(0.125, 0.018, 64, 10), B, M["ring_core"],
                            (0, 0, -0.89)))
-    # shoulders: ball socket, pauldron, chrome end cap with glowing edge
+
+    # --- shoulders: dark socket + barrel pauldron pointing out/down with a chrome end ring
     for s, tag in ((1, "L"), (-1, "R")):
-        parts.append(to_object(f"Body_ShoulderSocket_{tag}", bm_sphere(0.2), B, M["metal"],
-                               (s * 0.93, 0, 0.36)))
-        parts.append(to_object(f"Body_Pauldron_{tag}", bm_sphere(1.0, 64, 32), B, M["red"],
-                               (s * 1.14, 0, 0.3), (0, s * rad(-12), 0), scale=(0.24, 0.31, 0.3)))
-        parts.append(to_object(f"Body_ShoulderCap_{tag}", bm_cylinder(0.17, 0.07, 64), B,
-                               M["chrome"], (s * 1.36, 0, 0.24), (0, rad(90) + s * rad(-12), 0)))
-        parts.append(to_object(f"Body_ShoulderCapGlow_{tag}", bm_torus(0.17, 0.016, 64, 8), B,
-                               M["white_glow"], (s * 1.4, 0, 0.23), (0, rad(90) + s * rad(-12), 0)))
+        base = Vector((s * 0.86, 0, 0.42))
+        d = Vector((s * math.cos(rad(38)), 0, -math.sin(rad(38))))
+        rot = look_rot(d)
+        parts.append(to_object(f"Body_ShoulderSocket_{tag}", bm_sphere(0.2), B, M["metal"], base))
+        parts.append(to_object(f"Body_Pauldron_{tag}",
+                               bm_lathe([(0.0, 0.0), (0.0, 0.17), (0.04, 0.24), (0.12, 0.275),
+                                         (0.34, 0.28), (0.44, 0.26), (0.47, 0.2), (0.47, 0.0)], 72),
+                               B, M["red"], base + d * 0.08, rot))
+        parts.append(to_object(f"Body_PauldronEnd_{tag}", bm_cylinder(0.2, 0.06, 72), B, M["chrome"],
+                               base + d * 0.57, rot))
+        parts.append(to_object(f"Body_PauldronEndRing_{tag}", bm_torus(0.215, 0.022, 72, 12), B,
+                               M["chrome"], base + d * 0.56, rot))
+        parts.append(to_object(f"Body_PauldronEndGlow_{tag}", bm_torus(0.2, 0.01, 72, 8), B,
+                               M["white_glow"], base + d * 0.605, rot))
     for o in parts:
         parent_to(o, rig["torso"])
 
@@ -753,6 +909,9 @@ def build_stage(c, view="front"):
     target = Vector((0, 0, 0.95))
     if view == "threequarter":
         cam.location = target + Vector((-7.5, -11.5, 1.2))
+    elif view == "chest":  # matches the torso close-up reference
+        target = Vector((0, 0, 0.42))
+        cam.location = target + Vector((0, -7.2, -0.05))
     else:
         cam.location = target + Vector((0, -14.5, 0.35))
     cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
@@ -842,14 +1001,14 @@ def animate(rig, arms, rings, head, style, frames=120):
 
 
 # ----------------------------------------------------------------------------- render
-def setup_render(samples, res_pct):
+def setup_render(samples, res_pct, view="front"):
     scn = bpy.context.scene
     scn.render.engine = "CYCLES"
     scn.cycles.samples = samples
     scn.cycles.use_denoising = True
     scn.cycles.device = "CPU"
     scn.cycles.transparent_max_bounces = 32
-    scn.render.resolution_x, scn.render.resolution_y = 1514, 2000
+    scn.render.resolution_x, scn.render.resolution_y = (1920, 930) if view == "chest" else (1514, 2000)
     scn.render.resolution_percentage = res_pct
     scn.view_settings.view_transform = "AgX"
     try:
@@ -873,7 +1032,7 @@ def main():
     rings = build_fx(c, M, rig)
     build_stage(c, args["view"])
     animate(rig, arms, rings, head, style)
-    setup_render(args["samples"], args["res"])
+    setup_render(args["samples"], args["res"], args["view"])
     setup_bloom()
     if args["blend"]:
         bpy.ops.wm.save_as_mainfile(filepath=args["blend"])
