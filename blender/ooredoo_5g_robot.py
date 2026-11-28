@@ -1,5 +1,5 @@
 """
-Ooredoo 5G mascot robot - procedural Blender build.
+Ooredoo 5G mascot robot - procedural Blender build (v2, measured from the front reference render).
 
 Usage
 -----
@@ -7,10 +7,11 @@ In Blender (4.2+ / 5.x):  Scripting tab -> Open this file -> Run Script.
   Re-running replaces the "Ooredoo5G_Robot" collection and leaves the rest of your scene alone.
 
 Headless (builds a clean scene, saves a .blend and renders a preview with Cycles):
-  blender -b -P ooredoo_5g_robot.py -- --blend out.blend --render preview.png [--samples 96] [--res 50]
+  blender -b -P ooredoo_5g_robot.py -- --blend out.blend --render preview.png [--samples 128] [--res 100]
+  Extra options:  --arms floating|connected   --view front|threequarter
 
-Everything is real geometry with Principled materials (no image textures), so the
-file is light and every part can be re-posed or re-shaded.
+Scale: 1 Blender unit = 376 px of the 1514x2000 front reference (chest centre = origin).
+Everything is real geometry with Principled materials (no image textures).
 """
 
 import math
@@ -23,11 +24,38 @@ from mathutils import Matrix, Vector
 COLL_NAME = "Ooredoo5G_Robot"
 rad = math.radians
 
+# ----------------------------------------------------------------------------- key dimensions
+HEAD_C = Vector((0, 0, 2.23))   # helmet centre
+HEAD_R = 1.25                   # helmet radius
+ORB_C = Vector((1.06, -0.25, 3.28))
+ORB_R = 0.34
+TORSO_N = 3.6                   # superellipse exponent of the torso cross-section
+# (z, half-width, half-depth) rings of the torso loft, bottom -> top
+TORSO_PROFILE = [
+    (-0.86, 0.10, 0.08), (-0.84, 0.22, 0.17), (-0.80, 0.34, 0.26), (-0.72, 0.46, 0.34),
+    (-0.58, 0.58, 0.41), (-0.42, 0.70, 0.46), (-0.20, 0.80, 0.50), (0.10, 0.86, 0.52),
+    (0.40, 0.90, 0.53), (0.62, 0.92, 0.52), (0.76, 0.89, 0.48), (0.84, 0.80, 0.41),
+    (0.885, 0.62, 0.31), (0.90, 0.34, 0.17),
+]
+# (z, radius) of the floating forearm, wrist -> elbow end
+FOREARM_PROFILE = [
+    (-0.42, 0.0), (-0.42, 0.17), (-0.39, 0.20), (-0.30, 0.235), (-0.15, 0.28), (0.02, 0.32),
+    (0.16, 0.335), (0.27, 0.32), (0.36, 0.28), (0.43, 0.21), (0.48, 0.12), (0.5, 0.0),
+]
+FLAME_PROFILE = [
+    (-1.50, 0.0), (-1.38, 0.025), (-1.20, 0.065), (-1.02, 0.11), (-0.88, 0.14), (-0.80, 0.135),
+    (-0.76, 0.11), (-0.75, 0.0),
+]
+ARM_Z = -0.68                   # forearm centre height
+RINGS = [(-1.05, 0.81, (rad(7), rad(-2), 0)), (-1.28, 0.61, (rad(5), rad(3), 0)),
+         (-1.49, 0.47, (rad(8), rad(-1), 0))]
 
-# --------------------------------------------------------------------------- args
+
+# ----------------------------------------------------------------------------- args
 def get_args():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    out = {"blend": None, "render": None, "samples": 96, "res": 100}
+    out = {"blend": None, "render": None, "samples": "128", "res": "100", "arms": "floating",
+           "view": "front"}
     i = 0
     while i < len(argv):
         k = argv[i].lstrip("-")
@@ -36,12 +64,11 @@ def get_args():
             i += 2
         else:
             i += 1
-    out["samples"] = int(out["samples"])
-    out["res"] = int(out["res"])
+    out["samples"], out["res"] = int(out["samples"]), int(out["res"])
     return out
 
 
-# --------------------------------------------------------------------------- scene
+# ----------------------------------------------------------------------------- scene
 def reset_collection():
     old = bpy.data.collections.get(COLL_NAME)
     if old:
@@ -66,16 +93,20 @@ def clear_default_scene():
         bpy.data.objects.remove(o, do_unlink=True)
 
 
-# --------------------------------------------------------------------------- materials
-def principled(name, color=(0.8, 0.8, 0.8), metallic=0.0, rough=0.5, coat=0.0,
-               coat_rough=0.03, emission=None, estr=0.0, transmission=0.0, ior=1.45,
-               alpha=1.0, spec_tint=None):
-    m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+# ----------------------------------------------------------------------------- materials
+def _nodes(m):
     try:
         m.use_nodes = True
     except Exception:
         pass
-    b = m.node_tree.nodes.get("Principled BSDF")
+    return m.node_tree
+
+
+def principled(name, color=(0.8, 0.8, 0.8), metallic=0.0, rough=0.5, coat=0.0,
+               coat_rough=0.03, emission=None, estr=0.0, transmission=0.0, ior=1.45,
+               alpha=1.0):
+    m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    b = _nodes(m).nodes.get("Principled BSDF")
 
     def s(key, val):
         if key in b.inputs:
@@ -89,99 +120,116 @@ def principled(name, color=(0.8, 0.8, 0.8), metallic=0.0, rough=0.5, coat=0.0,
     s("Transmission Weight", transmission)
     s("IOR", ior)
     s("Alpha", alpha)
-    if spec_tint:
-        s("Specular Tint", (*spec_tint, 1))
     if emission:
         s("Emission Color", (*emission, 1))
         s("Emission Strength", estr)
     m.diffuse_color = (*(emission or color), 1)
-    if transmission > 0 or alpha < 1:
-        for attr, val in (("surface_render_method", "BLENDED"), ("use_transparency_overlap", True)):
-            if hasattr(m, attr):
-                setattr(m, attr, val)
+    if (transmission > 0 or alpha < 1) and hasattr(m, "surface_render_method"):
+        m.surface_render_method = "BLENDED"
     return m
 
 
 def flame_material():
+    """Fire: noise-broken gradient (yellow core at the nozzle -> red tip), edges fade out."""
     m = bpy.data.materials.get("Robot_Flame") or bpy.data.materials.new("Robot_Flame")
-    try:
-        m.use_nodes = True
-    except Exception:
-        pass
-    nt = m.node_tree
+    nt = _nodes(m)
     nt.nodes.clear()
     N, L = nt.nodes, nt.links
-    out = N.new("ShaderNodeOutputMaterial"); out.location = (900, 0)
-    tc = N.new("ShaderNodeTexCoord"); tc.location = (-900, 0)
-    sep = N.new("ShaderNodeSeparateXYZ"); sep.location = (-700, 0)
-    noise = N.new("ShaderNodeTexNoise"); noise.location = (-700, -250)
-    noise.inputs["Scale"].default_value = 4.0
-    noise.inputs["Detail"].default_value = 6.0
-    mix = N.new("ShaderNodeMath"); mix.location = (-450, 0)
-    mix.operation = "MULTIPLY_ADD"
-    mix.inputs[1].default_value = 0.35
-    color_ramp = N.new("ShaderNodeValToRGB"); color_ramp.location = (-200, 120)
-    cr = color_ramp.color_ramp
-    cr.elements[0].position, cr.elements[0].color = 0.0, (0.9, 0.08, 0.01, 1)
-    cr.elements[1].position, cr.elements[1].color = 0.75, (1.0, 0.45, 0.05, 1)
-    e = cr.elements.new(0.4); e.color = (1.0, 0.18, 0.01, 1)
-    alpha_ramp = N.new("ShaderNodeValToRGB"); alpha_ramp.location = (-200, -150)
-    ar = alpha_ramp.color_ramp
-    ar.elements[0].position, ar.elements[0].color = 0.05, (0, 0, 0, 1)
-    ar.elements[1].position, ar.elements[1].color = 0.55, (1, 1, 1, 1)
-    emit = N.new("ShaderNodeEmission"); emit.location = (300, 100)
-    emit.inputs["Strength"].default_value = 2.5
-    transp = N.new("ShaderNodeBsdfTransparent"); transp.location = (300, -100)
-    mixs = N.new("ShaderNodeMixShader"); mixs.location = (600, 0)
-    L.new(tc.outputs["Generated"], sep.inputs[0])
-    L.new(tc.outputs["Generated"], noise.inputs["Vector"])
-    # z + noise*0.35  (flickering tongues)
-    L.new(noise.outputs["Fac"], mix.inputs[0])
-    L.new(sep.outputs["Z"], mix.inputs[2])
-    L.new(mix.outputs[0], color_ramp.inputs[0])
-    L.new(mix.outputs[0], alpha_ramp.inputs[0])
-    L.new(color_ramp.outputs["Color"], emit.inputs["Color"])
-    L.new(alpha_ramp.outputs["Color"], mixs.inputs[0])
-    L.new(transp.outputs[0], mixs.inputs[1])
-    L.new(emit.outputs[0], mixs.inputs[2])
-    L.new(mixs.outputs[0], out.inputs["Surface"])
-    m.diffuse_color = (1, 0.4, 0.05, 1)
+    out = N.new("ShaderNodeOutputMaterial"); out.location = (1100, 0)
+    tc = N.new("ShaderNodeTexCoord"); tc.location = (-1100, 0)
+    sep = N.new("ShaderNodeSeparateXYZ"); sep.location = (-900, 150)
+    noise = N.new("ShaderNodeTexNoise"); noise.location = (-900, -150)
+    noise.noise_dimensions = "4D"
+    noise.inputs["Scale"].default_value = 5.0
+    noise.inputs["Detail"].default_value = 8.0
+    noise.inputs["Roughness"].default_value = 0.65
+    try:
+        drv = noise.inputs["W"].driver_add("default_value")
+        drv.driver.expression = "frame/5"
+    except Exception:
+        pass
+    # t = 0 at the nozzle (z=-0.75) -> 1 at the tip (z=-1.5), perturbed by noise
+    t = N.new("ShaderNodeMapRange"); t.location = (-650, 150)
+    t.inputs["From Min"].default_value = -0.75
+    t.inputs["From Max"].default_value = -1.5
+    tn = N.new("ShaderNodeMath"); tn.location = (-430, 100); tn.operation = "MULTIPLY_ADD"
+    tn.inputs[1].default_value = 0.35
+    tn2 = N.new("ShaderNodeMath"); tn2.location = (-250, 100); tn2.operation = "SUBTRACT"
+    tn2.inputs[1].default_value = 0.22
+    ramp = N.new("ShaderNodeValToRGB"); ramp.location = (-50, 250)
+    r = ramp.color_ramp
+    r.elements[0].position, r.elements[0].color = 0.0, (1.0, 0.85, 0.45, 1)
+    r.elements[1].position, r.elements[1].color = 1.0, (0.35, 0.0, 0.0, 1)
+    for pos, col in ((0.25, (1.0, 0.55, 0.08, 1)), (0.55, (0.95, 0.22, 0.02, 1))):
+        e = r.elements.new(pos); e.color = col
+    aramp = N.new("ShaderNodeValToRGB"); aramp.location = (-50, -50)
+    a = aramp.color_ramp
+    a.elements[0].position, a.elements[0].color = 0.75, (1, 1, 1, 1)
+    a.elements[1].position, a.elements[1].color = 1.3, (0, 0, 0, 1)
+    lw = N.new("ShaderNodeLayerWeight"); lw.location = (-50, -300)
+    lw.inputs["Blend"].default_value = 0.2
+    inv = N.new("ShaderNodeMath"); inv.location = (200, -300); inv.operation = "SUBTRACT"
+    inv.inputs[0].default_value = 1.0
+    mul = N.new("ShaderNodeMath"); mul.location = (400, -150); mul.operation = "MULTIPLY"
+    mul.use_clamp = True
+    emit = N.new("ShaderNodeEmission"); emit.location = (400, 200)
+    emit.inputs["Strength"].default_value = 10.0
+    tr = N.new("ShaderNodeBsdfTransparent"); tr.location = (600, 50)
+    mix = N.new("ShaderNodeMixShader"); mix.location = (850, 0)
+    L.new(tc.outputs["Object"], sep.inputs[0])
+    L.new(tc.outputs["Object"], noise.inputs["Vector"])
+    L.new(sep.outputs["Z"], t.inputs["Value"])
+    L.new(noise.outputs["Fac"], tn.inputs[0])
+    L.new(t.outputs["Result"], tn.inputs[2])
+    L.new(tn.outputs[0], tn2.inputs[0])
+    L.new(tn2.outputs[0], ramp.inputs[0])
+    L.new(tn2.outputs[0], aramp.inputs[0])
+    L.new(ramp.outputs["Color"], emit.inputs["Color"])
+    L.new(lw.outputs["Facing"], inv.inputs[1])
+    L.new(aramp.outputs["Color"], mul.inputs[0])
+    L.new(inv.outputs[0], mul.inputs[1])
+    L.new(mul.outputs[0], mix.inputs[0])
+    L.new(tr.outputs[0], mix.inputs[1])
+    L.new(emit.outputs[0], mix.inputs[2])
+    L.new(mix.outputs[0], out.inputs["Surface"])
+    m.diffuse_color = (1, 0.45, 0.05, 1)
     if hasattr(m, "surface_render_method"):
         m.surface_render_method = "BLENDED"
-    # drive the noise W/offset with time for flicker in the animation
-    noise.noise_dimensions = "4D"
-    fc = noise.inputs["W"].driver_add("default_value")
-    fc.driver.expression = "frame/6"
     return m
 
 
 def build_materials():
     return {
-        "red": principled("Robot_RedPaint", (0.42, 0.006, 0.014), metallic=0.55, rough=0.28,
-                          coat=1.0, coat_rough=0.04),
-        "red_dark": principled("Robot_RedDark", (0.12, 0.003, 0.006), metallic=0.7, rough=0.32,
-                               coat=0.6, coat_rough=0.08),
-        "red_bright": principled("Robot_RedBright", (0.75, 0.02, 0.03), metallic=0.2, rough=0.25,
-                                 coat=1.0),
-        "metal": principled("Robot_DarkMetal", (0.03, 0.03, 0.035), metallic=1.0, rough=0.3),
-        "visor": principled("Robot_Visor", (0.004, 0.007, 0.016), metallic=0.3, rough=0.04,
+        "red": principled("Robot_RedPaint", (0.40, 0.005, 0.012), metallic=0.55, rough=0.26,
+                          coat=1.0, coat_rough=0.035),
+        "red_dark": principled("Robot_RedDark", (0.10, 0.002, 0.005), metallic=0.7, rough=0.3,
+                               coat=0.7, coat_rough=0.06),
+        "red_bright": principled("Robot_RedBright", (0.72, 0.015, 0.025), metallic=0.15,
+                                 rough=0.22, coat=1.0),
+        "metal": principled("Robot_DarkMetal", (0.025, 0.025, 0.03), metallic=1.0, rough=0.28),
+        "chrome": principled("Robot_Chrome", (0.85, 0.86, 0.9), metallic=1.0, rough=0.1),
+        "visor": principled("Robot_Visor", (0.003, 0.006, 0.014), metallic=0.3, rough=0.03,
                             coat=1.0, coat_rough=0.0),
-        "glass": principled("Robot_Glass", (0.9, 0.95, 1.0), rough=0.0, transmission=1.0,
+        "glass": principled("Robot_Glass", (0.92, 0.96, 1.0), rough=0.0, transmission=1.0,
                             ior=1.2, alpha=0.25),
+        "glass_frost": principled("Robot_GlassFrosted", (0.85, 0.9, 1.0), rough=0.18,
+                                  transmission=1.0, ior=1.35, alpha=0.4),
         "led": principled("Robot_LED", (0, 0, 0), emission=(0.92, 0.95, 1.0), estr=5.0),
-        "white_glow": principled("Robot_WhiteGlow", (0, 0, 0), emission=(1, 0.97, 0.95), estr=12.0),
-        "white": principled("Robot_WhitePlastic", (0.85, 0.85, 0.85), rough=0.3, coat=0.5,
-                            emission=(1, 1, 1), estr=0.6),
-        "ring_glow": principled("Robot_RingGlow", (0.3, 0.02, 0.03), rough=0.1,
-                                emission=(1.0, 0.08, 0.1), estr=3.0, alpha=0.85),
-        "ring_core": principled("Robot_RingCore", (0, 0, 0), emission=(1.0, 0.3, 0.3), estr=5.0),
-        "orb_core": principled("Robot_OrbCore", (0.9, 0.9, 0.92), rough=0.25,
-                               emission=(1, 1, 1), estr=1.5),
+        "white_glow": principled("Robot_WhiteGlow", (0, 0, 0), emission=(1, 0.96, 0.94), estr=9.0),
+        "white": principled("Robot_WhitePlastic", (0.86, 0.86, 0.86), rough=0.3, coat=0.5,
+                            emission=(1, 1, 1), estr=0.5),
+        "red_glow": principled("Robot_RedGlow", (0.2, 0.0, 0.0), emission=(1.0, 0.06, 0.05),
+                               estr=4.0),
+        "red_haze": principled("Robot_RedHaze", (0.2, 0.0, 0.0), rough=0.2,
+                               emission=(1.0, 0.05, 0.06), estr=1.6, alpha=0.45),
+        "ring_core": principled("Robot_RingCore", (0, 0, 0), emission=(1.0, 0.55, 0.55), estr=6.0),
+        "orb_core": principled("Robot_OrbCore", (0.92, 0.92, 0.94), rough=0.35,
+                               emission=(1, 1, 1), estr=0.8),
         "flame": flame_material(),
     }
 
 
-# --------------------------------------------------------------------------- mesh helpers
+# ----------------------------------------------------------------------------- mesh helpers
 def to_object(name, bm, coll, mat=None, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1),
               smooth=True, sharp_angle=None):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
@@ -226,8 +274,7 @@ def bm_torus(R, r, seg=96, rseg=20):
         for j in range(rseg):
             b = 2 * math.pi * j / rseg
             ring.append(bm.verts.new(((R + r * math.cos(b)) * math.cos(a),
-                                      (R + r * math.cos(b)) * math.sin(a),
-                                      r * math.sin(b))))
+                                      (R + r * math.cos(b)) * math.sin(a), r * math.sin(b))))
         grid.append(ring)
     for i in range(seg):
         for j in range(rseg):
@@ -249,6 +296,68 @@ def bm_rounded_box(sx, sy, sz, bevel, segments=5, taper=(1.0, 1.0)):
     return bm
 
 
+def _close_loft(bm, rings):
+    """Faces between consecutive vertex rings, with fan caps on both ends."""
+    n = len(rings[0])
+    for a, b in zip(rings[:-1], rings[1:]):
+        for i in range(n):
+            bm.faces.new((a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]))
+    for ring, up in ((rings[0], False), (rings[-1], True)):
+        c = sum((v.co for v in ring), Vector()) / n
+        cv = bm.verts.new(c)
+        for i in range(n):
+            bm.faces.new((ring[i], ring[(i + 1) % n], cv))
+
+
+def bm_lathe(profile, seg=64):
+    """Surface of revolution around Z from [(z, r), ...]; r=0 points become poles."""
+    bm = bmesh.new()
+    rings = []
+    for z, r in profile:
+        if r <= 1e-6:
+            rings.append(None if not rings else "pole_top")
+            continue
+        rings.append([bm.verts.new((r * math.cos(2 * math.pi * i / seg),
+                                    r * math.sin(2 * math.pi * i / seg), z)) for i in range(seg)])
+    body = [r for r in rings if isinstance(r, list)]
+    for a, b in zip(body[:-1], body[1:]):
+        for i in range(seg):
+            bm.faces.new((a[i], a[(i + 1) % seg], b[(i + 1) % seg], b[i]))
+    # poles
+    if profile[0][1] <= 1e-6:
+        p = bm.verts.new((0, 0, profile[0][0]))
+        for i in range(seg):
+            bm.faces.new((body[0][(i + 1) % seg], body[0][i], p))
+    if profile[-1][1] <= 1e-6:
+        p = bm.verts.new((0, 0, profile[-1][0]))
+        for i in range(seg):
+            bm.faces.new((body[-1][i], body[-1][(i + 1) % seg], p))
+    return bm
+
+
+def superellipse_ring(bm, z, w, d, n, seg, y_off=0.0):
+    pts = []
+    for i in range(seg):
+        a = 2 * math.pi * i / seg
+        c, s = math.cos(a), math.sin(a)
+        x = w * math.copysign(abs(c) ** (2 / n), c)
+        y = d * math.copysign(abs(s) ** (2 / n), s)
+        pts.append(bm.verts.new((x, y + y_off, z)))
+    return pts
+
+
+def torso_half_width(z):
+    """Interpolated torso half width / half depth at height z."""
+    p = TORSO_PROFILE
+    if z <= p[0][0]:
+        return p[0][1], p[0][2]
+    for (z0, w0, d0), (z1, w1, d1) in zip(p[:-1], p[1:]):
+        if z0 <= z <= z1:
+            t = (z - z0) / (z1 - z0)
+            return w0 + (w1 - w0) * t, d0 + (d1 - d0) * t
+    return p[-1][1], p[-1][2]
+
+
 def bm_sphere_cap(r, alpha, seg=96, rings=64):
     """Spherical cap of half-angle alpha, pointing to -Y. Returns (bm, rim_radius, rim_dist)."""
     bm = bm_sphere(r, seg, rings)
@@ -259,18 +368,35 @@ def bm_sphere_cap(r, alpha, seg=96, rings=64):
     return bm, math.sqrt(max(r * r - zmin * zmin, 0)), zmin
 
 
-def text_obj(name, body, coll, mat, size, loc, rot=(rad(90), 0, 0), extrude=0.008, bold=True):
+def text_obj(name, body, coll, mat, size, loc, rot=(rad(90), 0, 0), extrude=0.01, weight=0.006):
     cu = bpy.data.curves.new(name, "FONT")
     cu.body = body
     cu.size = size
     cu.extrude = extrude
     cu.align_x = "CENTER"
     cu.align_y = "CENTER"
-    if bold:
-        cu.offset = 0.004  # fattens the default font a little
+    cu.offset = weight  # fattens the default font
     ob = bpy.data.objects.new(name, cu)
     coll.objects.link(ob)
     ob.location, ob.rotation_euler = loc, rot
+    cu.materials.append(mat)
+    return ob
+
+
+def tube(name, coll, mat, pts, bevel, closed=False):
+    cu = bpy.data.curves.new(name, "CURVE")
+    cu.dimensions = "3D"
+    cu.bevel_depth = bevel
+    cu.bevel_resolution = 4
+    cu.use_fill_caps = True
+    sp = cu.splines.new("BEZIER")
+    sp.bezier_points.add(len(pts) - 1)
+    for bp, p in zip(sp.bezier_points, pts):
+        bp.co = p
+        bp.handle_left_type = bp.handle_right_type = "AUTO"
+    sp.use_cyclic_u = closed
+    ob = bpy.data.objects.new(name, cu)
+    coll.objects.link(ob)
     cu.materials.append(mat)
     return ob
 
@@ -287,7 +413,7 @@ def empty(name, coll, loc=(0, 0, 0), parent=None, size=0.3):
 
 
 def world_loc(ob):
-    """World matrix of the rest pose, ignoring rotation/scale (all pivots are built unrotated)."""
+    """Rest-pose world matrix, translation only (all pivots are created unrotated)."""
     m = Matrix.Translation(ob.location)
     if ob.parent:
         m = world_loc(ob.parent) @ ob.matrix_parent_inverse @ m
@@ -299,15 +425,16 @@ def parent_to(child, parent):
     child.matrix_parent_inverse = world_loc(parent).inverted()
 
 
-# --------------------------------------------------------------------------- parts
-HEAD_C = Vector((0, 0, 1.9))
-HEAD_R = 1.0
+def look_rot(direction, up_axis="Z"):
+    """Euler that turns local +Z onto `direction`."""
+    return Vector(direction).normalized().to_track_quat("Z", "Y").to_euler()
 
 
+# ----------------------------------------------------------------------------- head
 def led_face(coll, mat):
-    """LED-matrix face (eyes + smile) as individual emissive cells on the visor sphere."""
-    r = HEAD_R * 0.996
-    pitch, half = 0.031, 0.0098
+    """LED-matrix face (rounded-square eyes + wide smile) as emissive cells on the visor."""
+    r = HEAD_R * 0.995
+    pitch, half = 0.033, 0.0118
 
     def rrect(x, y, x0, x1, y0, y1, cr):
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -315,13 +442,13 @@ def led_face(coll, mat):
         dx, dy = max(abs(x - cx) - hx, 0), max(abs(y - cy) - hy, 0)
         return dx * dx + dy * dy <= cr * cr
 
-    def ellipse(x, y, cx, cy, ax, ay):
+    def ell(x, y, cx, cy, ax, ay):
         return ((x - cx) / ax) ** 2 + ((y - cy) / ay) ** 2 <= 1
 
     def lit(az, el):
-        eye = rrect(abs(az), el, 0.17, 0.56, -0.02, 0.44, 0.09)
-        smile = (el < -0.14 and ellipse(az, el, 0, -0.14, 0.62, 0.48)
-                 and not ellipse(az, el, 0, -0.14, 0.55, 0.25))
+        eye = rrect(abs(az), el, 0.155, 0.53, -0.02, 0.42, 0.11)
+        smile = (el < -0.165 and ell(az, el, 0, -0.165, 0.60, 0.42)
+                 and not ell(az, el, 0, -0.165, 0.535, 0.245))
         return eye or smile
 
     def p(az, el):
@@ -332,277 +459,398 @@ def led_face(coll, mat):
     n = int(0.75 / pitch)
     for i in range(-n, n + 1):
         for j in range(-n, n + 1):
-            az, el = i * pitch, j * pitch
+            az, el = (i + 0.5) * pitch, j * pitch
             if not lit(az, el):
                 continue
             vs = [bm.verts.new(p(az + dx, el + dy)) for dx, dy in
                   ((-half, -half), (half, -half), (half, half), (-half, half))]
             bm.faces.new(vs)
-    ob = to_object("Head_LED_Face", bm, coll, mat, smooth=False)
-    return ob
+    return to_object("Head_LED_Face", bm, coll, mat, smooth=False)
 
 
 def build_head(c, M, rig):
-    head = empty("Rig_Head", c["Rig"], HEAD_C - Vector((0, 0, 0.9)), parent=rig["torso"])
-    head.scale = (1.17, 1.17, 1.17)  # big-head mascot proportions
+    head = empty("Rig_Head", c["Rig"], (0, 0, 1.0), parent=rig["torso"])
+    H = c["Head"]
     parts = []
-    parts.append(to_object("Head_Shell", bm_sphere(HEAD_R * 0.97), c["Head"], M["red"], HEAD_C))
-    alpha = rad(70)
-    bm, rim_r, rim_d = bm_sphere_cap(HEAD_R * 0.99, alpha)
-    parts.append(to_object("Head_Visor", bm, c["Head"], M["visor"], HEAD_C))
-    parts.append(led_face(c["Head"], M["led"]))
-    bm, _, _ = bm_sphere_cap(HEAD_R * 1.035, rad(72))
-    parts.append(to_object("Head_Glass", bm, c["Head"], M["glass"], HEAD_C))
-    parts.append(to_object("Head_Rim", bm_torus(rim_r * 1.03, 0.055, 128, 24), c["Head"], M["red"],
-                           HEAD_C + Vector((0, -rim_d * 1.01, 0)), (rad(90), 0, 0)))
-    parts.append(to_object("Head_RimGlow", bm_torus(rim_r * 1.03, 0.012, 128, 12), c["Head"],
-                           M["ring_glow"], HEAD_C + Vector((0, -rim_d * 1.01 - 0.05, 0)),
-                           (rad(90), 0, 0)))
+    parts.append(to_object("Head_Shell", bm_sphere(HEAD_R * 0.97, 96, 48), H, M["red"], HEAD_C))
+    bm, rim_r, rim_d = bm_sphere_cap(HEAD_R * 0.985, rad(71))
+    parts.append(to_object("Head_Visor", bm, H, M["visor"], HEAD_C))
+    parts.append(led_face(H, M["led"]))
+    bm, _, _ = bm_sphere_cap(HEAD_R * 1.03, rad(73))
+    parts.append(to_object("Head_Glass", bm, H, M["glass"], HEAD_C))
+    rim_loc = HEAD_C + Vector((0, -rim_d, 0))
+    parts.append(to_object("Head_Rim", bm_torus(rim_r + 0.03, 0.075, 160, 28), H, M["red"],
+                           rim_loc, (rad(90), 0, 0), scale=(1, 1, 0.75)))
+    parts.append(to_object("Head_RimInner", bm_torus(rim_r - 0.02, 0.022, 160, 12), H,
+                           M["red_glow"], rim_loc + Vector((0, -0.06, 0)), (rad(90), 0, 0)))
+    # side ears: speaker ring + perforated grille + red slot plate in front of it
     for s, tag in ((1, "L"), (-1, "R")):
-        x = s * HEAD_R * 0.93
-        parts.append(to_object(f"Head_Ear_{tag}", bm_cylinder(0.3, 0.16, 64), c["Head"], M["red"],
-                               HEAD_C + Vector((x, 0.05, 0)), (0, rad(90), 0)))
-        parts.append(to_object(f"Head_EarGrille_{tag}", bm_cylinder(0.21, 0.04, 64), c["Head"],
-                               M["metal"], HEAD_C + Vector((x + s * 0.08, 0.05, 0)), (0, rad(90), 0)))
-        parts.append(to_object(f"Head_EarRing_{tag}", bm_torus(0.23, 0.018, 64, 12), c["Head"],
-                               M["white_glow"], HEAD_C + Vector((x + s * 0.09, 0.05, 0)),
-                               (0, rad(90), 0)))
-    # floating antenna orb (top right)
-    d = Vector((0.62, -0.28, 0.73)).normalized()
-    oc = HEAD_C + d * (HEAD_R + 0.2)
-    parts.append(to_object("Head_Orb_Glass", bm_sphere(0.22), c["Head"], M["glass"], oc))
-    parts.append(to_object("Head_Orb_Core", bm_sphere(0.13), c["Head"], M["orb_core"],
-                           oc + Vector((0.02, -0.06, 0.02))))
+        ax = HEAD_C + Vector((s * HEAD_R * 0.9, 0.12, -0.05))
+        rot = (0, rad(90), 0)
+        parts.append(to_object(f"Head_Ear_{tag}", bm_cylinder(0.42, 0.22, 96), H, M["red"],
+                               ax, rot))
+        parts.append(to_object(f"Head_EarRim_{tag}", bm_torus(0.36, 0.045, 96, 16), H,
+                               M["red_dark"], ax + Vector((s * 0.12, 0, 0)), rot))
+        parts.append(to_object(f"Head_EarGrille_{tag}", bm_cylinder(0.33, 0.04, 96), H,
+                               M["metal"], ax + Vector((s * 0.11, 0, 0)), rot))
+        bm = bmesh.new()
+        for gy in range(-7, 8):
+            for gz in range(-7, 8):
+                y, z = gy * 0.042, gz * 0.042 + (0.021 if gy % 2 else 0)
+                if y * y + z * z > 0.29 ** 2:
+                    continue
+                for v in bmesh.ops.create_circle(bm, cap_ends=True, segments=8, radius=0.014)["verts"]:
+                    v.co = Vector((0, v.co.x + y, v.co.y + z))
+        parts.append(to_object(f"Head_EarHoles_{tag}", bm, H, M["chrome"],
+                               ax + Vector((s * 0.135, 0, 0)), smooth=False))
+        parts.append(to_object(f"Head_EarSlot_{tag}", bm_rounded_box(0.12, 0.16, 0.26, 0.04, 4),
+                               H, M["red_bright"],
+                               HEAD_C + Vector((s * HEAD_R * 0.99, -0.42, -0.2)),
+                               (0, 0, s * rad(-25))))
+    # floating orb: glass bubble around a white ball
+    parts.append(to_object("Head_Orb_Glass", bm_sphere(ORB_R, 64, 32), H, M["glass"], ORB_C))
+    parts.append(to_object("Head_Orb_Core", bm_sphere(ORB_R * 0.56, 48, 24), H, M["orb_core"],
+                           ORB_C + Vector((-0.05, -0.08, 0.04))))
+    parts.append(to_object("Head_Orb_Band", bm_torus(ORB_R * 0.57, 0.018, 64, 10), H, M["metal"],
+                           ORB_C + Vector((-0.05, -0.08, 0.04)), (rad(70), rad(-20), 0)))
     for o in parts:
         parent_to(o, head)
     return head
 
 
+# ----------------------------------------------------------------------------- body
+def build_torso_shell(c, M):
+    bm = bmesh.new()
+    rings = [superellipse_ring(bm, z, w, d, TORSO_N, 96) for z, w, d in TORSO_PROFILE]
+    _close_loft(bm, rings)
+    torso = to_object("Body_Torso", bm, c["Body"], M["red"])
+    # transparent lower bowl hugging the tapered belly
+    bm = bmesh.new()
+    rows = [(-0.9, 0.12, 0.1), (-0.86, 0.28, 0.21), (-0.8, 0.42, 0.31), (-0.7, 0.53, 0.39),
+            (-0.58, 0.64, 0.46), (-0.5, 0.7, 0.5)]
+    rings = [superellipse_ring(bm, z, w, d, TORSO_N, 96) for z, w, d in rows]
+    n = 96
+    for a, b in zip(rings[:-1], rings[1:]):
+        for i in range(n):
+            bm.faces.new((a[i], a[(i + 1) % n], b[(i + 1) % n], b[i]))
+    bowl = to_object("Body_GlassBowl", bm, c["Body"], M["glass_frost"])
+    # waist band where the bowl meets the shell
+    w, d = torso_half_width(-0.5)
+    band = to_object("Body_WaistBand", bm_torus(1.0, 0.03, 128, 12), c["Body"], M["red_dark"],
+                     (0, 0, -0.5), scale=(w + 0.06, d + 0.05, 1))
+    return [torso, bowl, band]
+
+
 def build_body(c, M, rig):
-    torso = rig["torso"]
-    parts = []
-    parts.append(to_object("Body_Torso", bm_rounded_box(1.7, 1.0, 1.35, 0.22, 6, (0.62, 0.85)),
-                           c["Body"], M["red"], (0, 0, 0.2), sharp_angle=40))
-    parts.append(to_object("Body_Neck", bm_cylinder(0.24, 0.32), c["Body"], M["metal"], (0, 0, 0.98)))
-    parts.append(to_object("Body_NeckRing", bm_torus(0.27, 0.03, 64, 12), c["Body"], M["red_dark"],
+    B = c["Body"]
+    parts = build_torso_shell(c, M)
+    # neck + collar clips
+    parts.append(to_object("Body_Neck", bm_cylinder(0.34, 0.3, 64), B, M["metal"], (0, 0, 0.98)))
+    parts.append(to_object("Body_Collar", bm_torus(0.36, 0.05, 96, 16), B, M["red_dark"],
                            (0, 0, 0.9)))
-    # chest plate + logo panel
-    parts.append(to_object("Body_ChestPlate", bm_rounded_box(1.06, 0.14, 1.0, 0.06, 5, (0.7, 1.0)),
-                           c["Body"], M["red_dark"], (0, -0.47, 0.17), sharp_angle=40))
-    parts.append(to_object("Body_ChestInset", bm_rounded_box(0.86, 0.08, 0.78, 0.05, 5, (0.66, 1.0)),
-                           c["Body"], M["red"], (0, -0.52, 0.12), sharp_angle=40))
-    parts.append(to_object("Body_LogoPanel", bm_rounded_box(0.9, 0.08, 0.24, 0.05, 5),
-                           c["Body"], M["red_dark"], (0, -0.53, 0.66), sharp_angle=40))
-    parts.append(text_obj("Body_Logo_Text", "ooredoo", c["Body"], M["white"], 0.21,
-                          (0, -0.575, 0.665)))
-    # 5G badge
-    parts.append(to_object("Body_5G_Disc", bm_cylinder(0.13, 0.06, 64), c["Body"], M["red_bright"],
-                           (0, -0.56, 0.3), (rad(90), 0, 0)))
-    parts.append(to_object("Body_5G_Ring", bm_torus(0.155, 0.028, 64, 16), c["Body"], M["metal"],
-                           (0, -0.575, 0.3), (rad(90), 0, 0)))
-    for k in range(24):  # studs on the badge ring
-        a = 2 * math.pi * k / 24
-        parts.append(to_object(f"Body_5G_Stud_{k:02d}", bm_sphere(0.011, 12, 6), c["Body"],
-                               M["white"], (0.155 * math.cos(a), -0.6, 0.3 + 0.155 * math.sin(a))))
-    parts.append(text_obj("Body_5G_Text", "5G", c["Body"], M["white"], 0.15, (0, -0.595, 0.3)))
-    # U-shaped light strip
-    cu = bpy.data.curves.new("Body_LightStrip", "CURVE")
-    cu.dimensions = "3D"
-    cu.bevel_depth = 0.028
-    cu.bevel_resolution = 4
-    sp = cu.splines.new("BEZIER")
-    pts = [(-0.33, 0.5), (-0.3, 0.05), (-0.18, -0.08), (0.18, -0.08), (0.3, 0.05), (0.33, 0.5)]
-    sp.bezier_points.add(len(pts) - 1)
-    for bp, (x, z) in zip(sp.bezier_points, pts):
-        bp.co = (x, -0.565, z)
-        bp.handle_left_type = bp.handle_right_type = "AUTO"
-    strip = bpy.data.objects.new("Body_LightStrip", cu)
-    c["Body"].objects.link(strip)
-    cu.materials.append(M["white_glow"])
-    parts.append(strip)
-    # thruster nozzle
-    parts.append(to_object("Body_Nozzle", bm_cone(0.16, 0.24, 0.22), c["Body"], M["metal"],
-                           (0, 0, -0.55)))
-    parts.append(to_object("Body_NozzleRing", bm_torus(0.2, 0.025, 64, 12), c["Body"],
-                           M["ring_glow"], (0, 0, -0.64)))
-    # shoulders
+    for k, a in enumerate((-125, -90, -55)):
+        x, y = 0.4 * math.cos(rad(a)), 0.4 * math.sin(rad(a))
+        parts.append(to_object(f"Body_CollarClip_{k}", bm_rounded_box(0.12, 0.08, 0.11, 0.03, 3),
+                               B, M["red"], (x, y, 0.96), (0, 0, rad(a + 90))))
+    # shoulder yoke: raised plates sloping down to the shoulders
     for s, tag in ((1, "L"), (-1, "R")):
-        parts.append(to_object(f"Body_Shoulder_{tag}", bm_sphere(0.3), c["Body"], M["red"],
-                               (s * 0.98, 0, 0.55), scale=(1.05, 1, 0.95)))
-        parts.append(to_object(f"Body_ShoulderCap_{tag}", bm_cylinder(0.17, 0.05, 48), c["Body"],
-                               M["metal"], (s * 1.28, 0, 0.53), (0, rad(90), 0)))
-        parts.append(to_object(f"Body_ShoulderRing_{tag}", bm_torus(0.18, 0.025, 64, 12),
-                               c["Body"], M["white_glow"], (s * 1.29, 0, 0.53), (0, rad(90), 0)))
+        parts.append(to_object(f"Body_Yoke_{tag}", bm_rounded_box(0.5, 0.9, 0.16, 0.07, 5), B,
+                               M["red"], (s * 0.62, 0, 0.8), (0, s * rad(18), 0), sharp_angle=40))
+    # logo frame + recessed dark panel + wordmark
+    parts.append(to_object("Body_LogoFrame", bm_rounded_box(1.42, 0.12, 0.34, 0.06, 5), B,
+                           M["red"], (0, -0.5, 0.5), sharp_angle=40))
+    parts.append(to_object("Body_LogoPanel", bm_rounded_box(1.24, 0.08, 0.23, 0.05, 5), B,
+                           M["red_dark"], (0, -0.54, 0.5), sharp_angle=40))
+    parts.append(text_obj("Body_Logo_Text", "ooredoo", B, M["white"], 0.205, (-0.02, -0.585, 0.495)))
+    parts.append(to_object("Body_Logo_Degree", bm_torus(0.022, 0.008, 24, 8), B, M["white"],
+                           (0.39, -0.585, 0.545), (rad(90), 0, 0)))
+    # chest: raised tapered plate carrying the strips and badge
+    parts.append(to_object("Body_ChestPlate", bm_rounded_box(1.12, 0.16, 0.8, 0.07, 6, (0.62, 1.0)),
+                           B, M["red"], (0, -0.48, -0.08), sharp_angle=40))
+    parts.append(to_object("Body_ChestInset", bm_rounded_box(0.74, 0.1, 0.62, 0.05, 5, (0.62, 1.0)),
+                           B, M["red_dark"], (0, -0.52, -0.06), sharp_angle=40))
+    # glass side panels on the chest corners
+    for s, tag in ((1, "L"), (-1, "R")):
+        parts.append(to_object(f"Body_SideGlass_{tag}", bm_rounded_box(0.24, 0.06, 0.66, 0.025, 3,
+                                                                       (0.75, 1.0)),
+                               B, M["glass_frost"], (s * 0.71, -0.45, -0.02),
+                               (0, 0, s * rad(32)), sharp_angle=40))
+        parts.append(to_object(f"Body_SideGlassEdge_{tag}", bm_rounded_box(0.03, 0.03, 0.6, 0.012,
+                                                                           2), B, M["red_glow"],
+                               (s * 0.6, -0.5, -0.02), (0, 0, s * rad(32))))
+    # light strips: white bars hooking inward, joined by a red glow line
+    y = -0.6
+    for s, tag in ((1, "L"), (-1, "R")):
+        pts = [(s * 0.43, y, 0.25), (s * 0.43, y, -0.22), (s * 0.40, y, -0.37), (s * 0.31, y, -0.44)]
+        parts.append(tube(f"Body_Strip_{tag}", B, M["white_glow"], pts, 0.03))
+        parts.append(tube(f"Body_StripHaze_{tag}", B, M["red_haze"],
+                          [(p[0], p[1] + 0.025, p[2]) for p in pts], 0.06))
+    parts.append(tube("Body_StripBottom", B, M["red_glow"],
+                      [(-0.31, y, -0.445), (0, y, -0.455), (0.31, y, -0.445)], 0.018))
+    # 5G badge: red disc, white ring, knurled dark bezel
+    bc = Vector((0, -0.58, 0.07))
+    parts.append(to_object("Body_5G_Bezel", bm_cylinder(0.205, 0.05, 96), B, M["metal"], bc,
+                           (rad(90), 0, 0)))
+    for k in range(36):
+        a = 2 * math.pi * k / 36
+        parts.append(to_object(f"Body_5G_Knurl_{k:02d}", bm_rounded_box(0.026, 0.02, 0.026, 0.006, 2),
+                               B, M["chrome"] if k % 2 else M["metal"],
+                               bc + Vector((0.18 * math.cos(a), -0.03, 0.18 * math.sin(a))),
+                               (0, -a + rad(45), 0)))
+    parts.append(to_object("Body_5G_WhiteRing", bm_torus(0.152, 0.01, 96, 8), B, M["white"],
+                           bc + Vector((0, -0.04, 0)), (rad(90), 0, 0)))
+    parts.append(to_object("Body_5G_Disc", bm_cylinder(0.145, 0.06, 96), B, M["red_bright"],
+                           bc + Vector((0, -0.01, 0)), (rad(90), 0, 0)))
+    parts.append(text_obj("Body_5G_Text", "5G", B, M["white"], 0.17, bc + Vector((0, -0.045, -0.005)),
+                          weight=0.01))
+    # thruster ring at the bottom
+    parts.append(to_object("Body_Nozzle", bm_cone(0.1, 0.15, 0.1, 64), B, M["metal"], (0, 0, -0.84)))
+    parts.append(to_object("Body_NozzleGlow", bm_torus(0.125, 0.018, 64, 10), B, M["ring_core"],
+                           (0, 0, -0.89)))
+    # shoulders: ball socket, pauldron, chrome end cap with glowing edge
+    for s, tag in ((1, "L"), (-1, "R")):
+        parts.append(to_object(f"Body_ShoulderSocket_{tag}", bm_sphere(0.2), B, M["metal"],
+                               (s * 0.93, 0, 0.36)))
+        parts.append(to_object(f"Body_Pauldron_{tag}", bm_sphere(1.0, 64, 32), B, M["red"],
+                               (s * 1.14, 0, 0.3), (0, s * rad(-12), 0), scale=(0.24, 0.31, 0.3)))
+        parts.append(to_object(f"Body_ShoulderCap_{tag}", bm_cylinder(0.17, 0.07, 64), B,
+                               M["chrome"], (s * 1.36, 0, 0.24), (0, rad(90) + s * rad(-12), 0)))
+        parts.append(to_object(f"Body_ShoulderCapGlow_{tag}", bm_torus(0.17, 0.016, 64, 8), B,
+                               M["white_glow"], (s * 1.4, 0, 0.23), (0, rad(90) + s * rad(-12), 0)))
     for o in parts:
-        parent_to(o, torso)
+        parent_to(o, rig["torso"])
 
 
-def build_arm(c, M, rig, s, tag):
-    pivot = Vector((s * 1.5, -0.05, 0.0))
+# ----------------------------------------------------------------------------- arms
+def build_hand(c, M, parent, s, tag, at):
+    """Open robot hand hanging below `at`; palm faces the body (-s X)."""
+    hand = empty(f"Rig_Hand_{tag}", c["Rig"], at, parent=parent, size=0.12)
+    hand.scale = (1.3, 1.3, 1.3)
+    A = c["Arms"]
+    parts = []
+
+    def P(x, y, z):
+        return at + Vector((x, y, z))
+
+    parts.append(to_object(f"Hand_Cuff_{tag}", bm_cylinder(0.155, 0.08, 64), A, M["metal"],
+                           P(0, 0, -0.02)))
+    parts.append(to_object(f"Hand_CuffRing_{tag}", bm_torus(0.15, 0.022, 64, 10), A, M["red_dark"],
+                           P(0, 0, -0.07)))
+    parts.append(to_object(f"Hand_Wrist_{tag}", bm_sphere(0.1, 32, 16), A, M["metal"],
+                           P(0, 0, -0.1)))
+    parts.append(to_object(f"Hand_Palm_{tag}", bm_rounded_box(0.11, 0.3, 0.22, 0.04, 4, (1, 0.95)),
+                           A, M["red_dark"], P(0, 0, -0.22), sharp_angle=40))
+    parts.append(to_object(f"Hand_Back_{tag}", bm_rounded_box(0.06, 0.27, 0.19, 0.03, 4), A,
+                           M["red"], P(s * 0.05, 0, -0.21), sharp_angle=40))
+    seg_l = (0.1, 0.085, 0.075)
+    w = 0.068
+    for fi, yoff in enumerate((-0.108, -0.036, 0.036, 0.108)):
+        pos = Vector((0, yoff, -0.33))
+        ext = 1.0 - 0.06 * abs(fi - 1.5)
+        for k in range(3):
+            a = rad(8 + 14 * k + 3 * fi)
+            d = Vector((-s * math.sin(a), 0, -math.cos(a)))
+            parts.append(to_object(f"Hand_Knuckle{fi}_{k}_{tag}", bm_cylinder(0.031, 0.07, 24), A,
+                                   M["metal"], P(*pos), (rad(90), 0, 0)))
+            L = seg_l[k] * ext
+            ctr = pos + d * (L / 2 + 0.015)
+            parts.append(to_object(f"Hand_Finger{fi}_{k}_{tag}",
+                                   bm_rounded_box(w, w, L, 0.018 if k < 2 else 0.028, 3), A,
+                                   M["red"], P(*ctr), (0, s * a, 0), sharp_angle=40))
+            pos = pos + d * (L + 0.03)
+    # thumb on the front edge, angled forward/inward
+    pos = Vector((-s * 0.04, -0.16, -0.18))
+    for k in range(3):
+        phi = rad(-30 - 12 * k)
+        d = Vector((-s * 0.25, math.sin(phi), -math.cos(phi))).normalized()
+        parts.append(to_object(f"Hand_ThumbKnuckle_{k}_{tag}", bm_sphere(0.034, 20, 10), A,
+                               M["metal"], P(*pos)))
+        L = (0.09, 0.08, 0.07)[k]
+        ctr = pos + d * (L / 2 + 0.015)
+        parts.append(to_object(f"Hand_Thumb_{k}_{tag}", bm_rounded_box(w, w, L, 0.02, 3), A,
+                               M["red"], P(*ctr), look_rot(-d), sharp_angle=40))
+        pos = pos + d * (L + 0.03)
+    for o in parts:
+        parent_to(o, hand)
+    return hand
+
+
+def build_arm(c, M, rig, s, tag, style):
+    pivot = Vector((s * 1.62, -0.06, ARM_Z))
     arm = empty(f"Rig_Arm_{tag}", c["Rig"], pivot, parent=rig["torso"])
-    arm.rotation_euler = (0, s * rad(-8), 0)
+    arm.rotation_euler = (rad(4), s * rad(6), s * rad(-42))
+    A = c["Arms"]
     parts = []
 
     def P(x, y, z):
         return pivot + Vector((x, y, z))
 
-    # forearm shell: an egg that is wider at the top
-    bm = bm_sphere(1.0, 64, 32)
-    for v in bm.verts:
-        f = 1.0 + 0.16 * v.co.z
-        v.co.x *= 0.29 * f; v.co.y *= 0.3 * f; v.co.z *= 0.46
-    parts.append(to_object(f"Arm_Forearm_{tag}", bm, c["Arms"], M["red"], P(0, 0, 0)))
-    # brand "o" on the outside
-    parts.append(to_object(f"Arm_LogoDisc_{tag}", bm_cylinder(0.12, 0.04), c["Arms"], M["red_dark"],
-                           P(s * 0.27, 0, 0.06), (0, rad(90), 0)))
-    parts.append(to_object(f"Arm_LogoO_{tag}", bm_torus(0.06, 0.022, 48, 12), c["Arms"],
-                           M["white_glow"], P(s * 0.295, 0, 0.05), (0, rad(90), 0)))
-    parts.append(to_object(f"Arm_LogoDot_{tag}", bm_sphere(0.022, 16, 8), c["Arms"],
-                           M["white_glow"], P(s * 0.295, -0.07, 0.13)))
-    # knob on the inside
-    parts.append(to_object(f"Arm_KnobStem_{tag}", bm_cylinder(0.03, 0.14), c["Arms"], M["red_dark"],
-                           P(-s * 0.3, 0, 0.08), (0, rad(90), 0)))
-    parts.append(to_object(f"Arm_KnobCap_{tag}", bm_cylinder(0.055, 0.04), c["Arms"], M["red"],
-                           P(-s * 0.37, 0, 0.08), (0, rad(90), 0)))
-    # halo
-    parts.append(to_object(f"Arm_Halo_{tag}", bm_torus(0.13, 0.018, 64, 12), c["Arms"],
-                           M["white_glow"], P(s * 0.04, 0, 0.6), (rad(12), 0, 0)))
-    n_arm_parts = len(parts)
-    # wrist
-    parts.append(to_object(f"Arm_Wrist_{tag}", bm_cylinder(0.13, 0.12), c["Arms"], M["metal"],
-                           P(0, 0, -0.44)))
-    parts.append(to_object(f"Arm_WristRing_{tag}", bm_torus(0.135, 0.02, 48, 10), c["Arms"],
-                           M["red_dark"], P(0, 0, -0.5)))
-    # palm (thin in x, palm faces the body)
-    parts.append(to_object(f"Arm_Palm_{tag}", bm_rounded_box(0.13, 0.27, 0.22, 0.04, 4),
-                           c["Arms"], M["red_dark"], P(0, 0, -0.62), sharp_angle=40))
-    # fingers: 4 x 3 segments, curling toward the body
-    seg_len, seg_w = 0.085, 0.058
-    for fi, yoff in enumerate((-0.095, -0.032, 0.032, 0.095)):
-        pos = Vector((0, yoff, -0.73))
-        for k in range(3):
-            a = rad(14 + 16 * k + 4 * fi)
-            d = Vector((-s * math.sin(a), 0, -math.cos(a)))
-            ctr = pos + d * (seg_len / 2)
-            mat = M["red"] if k != 1 else M["red_dark"]
-            parts.append(to_object(f"Arm_Finger{fi}_{k}_{tag}",
-                                   bm_rounded_box(seg_w, seg_w, seg_len * 0.92, 0.012, 2),
-                                   c["Arms"], mat, P(*ctr), (0, s * a, 0), sharp_angle=40))
-            pos = pos + d * seg_len
-    # thumb (front side)
-    pos = Vector((-s * 0.02, -0.14, -0.62))
-    for k in range(2):
-        phi = rad(-35 - 20 * k)
-        d = Vector((0, math.sin(phi), -math.cos(phi)))
-        ctr = pos + d * (seg_len / 2)
-        parts.append(to_object(f"Arm_Thumb_{k}_{tag}",
-                               bm_rounded_box(seg_w, seg_w, seg_len * 0.92, 0.012, 2), c["Arms"],
-                               M["red"] if k == 0 else M["red_dark"], P(*ctr), (phi, 0, 0),
-                               sharp_angle=40))
-        pos = pos + d * seg_len
-    hand = empty(f"Rig_Hand_{tag}", c["Rig"], pivot + Vector((0, 0, -0.42)), parent=arm, size=0.15)
-    hand.scale = (1.45, 1.45, 1.45)
-    for o in parts[:n_arm_parts]:
+    parts.append(to_object(f"Arm_Forearm_{tag}", bm_lathe(FOREARM_PROFILE, 96), A, M["red"],
+                           P(0, 0, 0)))
+    parts.append(to_object(f"Arm_ForearmSeam_{tag}", bm_torus(0.33, 0.012, 96, 8), A,
+                           M["red_dark"], P(0, 0, 0.2)))
+    # flat logo boss on the outside with the brand "o"
+    parts.append(to_object(f"Arm_LogoBoss_{tag}", bm_cylinder(0.16, 0.12, 64), A, M["red"],
+                           P(s * 0.28, 0, 0.04), (0, rad(90), 0)))
+    parts.append(to_object(f"Arm_LogoO_{tag}", bm_torus(0.065, 0.024, 48, 12), A, M["white"],
+                           P(s * 0.345, 0, 0.03), (0, rad(90), 0)))
+    parts.append(to_object(f"Arm_LogoDot_{tag}", bm_sphere(0.022, 16, 8), A, M["white"],
+                           P(s * 0.345, -0.075, 0.105)))
+    # inner knob
+    parts.append(to_object(f"Arm_KnobStem_{tag}", bm_cylinder(0.032, 0.16, 24), A, M["red_dark"],
+                           P(-s * 0.33, -0.02, 0.12), (0, rad(90), 0)))
+    parts.append(to_object(f"Arm_KnobCap_{tag}", bm_cylinder(0.06, 0.05, 32), A, M["red"],
+                           P(-s * 0.41, -0.02, 0.12), (0, rad(90), 0)))
+    if style == "floating":
+        parts.append(to_object(f"Arm_Halo_{tag}", bm_torus(0.11, 0.016, 64, 10), A,
+                               M["white_glow"], P(0, 0, 0.68), (rad(12), 0, 0)))
+    build_hand(c, M, arm, s, tag, pivot + Vector((0, 0, -0.44)))
+    for o in parts:
         parent_to(o, arm)
-    for o in parts[n_arm_parts:]:
-        parent_to(o, hand)
+    if style == "connected":
+        # upper arm + elbow ball bridging shoulder cap and forearm top (rest pose)
+        top = pivot + Vector((0, 0, 0.42))
+        sh = Vector((s * 1.33, 0, 0.18))
+        d = top - sh
+        up = to_object(f"Arm_Upper_{tag}", bm_lathe([(0, 0), (0, 0.12), (0.06, 0.15),
+                                                     (d.length - 0.06, 0.13), (d.length, 0)], 48),
+                       A, M["red"], sh, look_rot(d))
+        el = to_object(f"Arm_Elbow_{tag}", bm_sphere(0.17), A, M["metal"], top)
+        for o in (up, el):
+            parent_to(o, rig["torso"])
     return arm
 
 
+# ----------------------------------------------------------------------------- fx
 def build_fx(c, M, rig):
-    parts = []
-    parts.append(to_object("FX_Flame", bm_cone(0.0, 0.17, 0.95, 48), c["FX"], M["flame"],
-                           (0, 0, -1.12), smooth=True))
-    for o in parts:
+    fl = to_object("FX_Flame", bm_lathe(FLAME_PROFILE, 48), c["FX"], M["flame"])
+    core = to_object("FX_FlameCore", bm_lathe([(-1.1, 0), (-1.0, 0.03), (-0.85, 0.07),
+                                               (-0.78, 0.07), (-0.76, 0)], 32), c["FX"],
+                     M["ring_core"])
+    for o in (fl, core):
         parent_to(o, rig["torso"])
     rings = []
-    for i, (z, R) in enumerate(((-1.12, 0.66), (-1.42, 0.52), (-1.72, 0.4))):
+    for i, (z, R, rot) in enumerate(RINGS):
         r_empty = empty(f"Rig_Ring_{i}", c["Rig"], (0, 0, z), parent=rig["root"], size=0.15)
-        r_empty.rotation_euler = (rad(6), rad(-4 + 4 * i), 0)
-        g = to_object(f"FX_Ring_{i}_Glow", bm_torus(R, 0.028, 128, 16), c["FX"], M["ring_glow"],
+        r_empty.rotation_euler = rot
+        g = to_object(f"FX_Ring_{i}_Glow", bm_torus(R, 0.032, 160, 16), c["FX"], M["red_haze"],
                       (0, 0, z))
-        w = to_object(f"FX_Ring_{i}_Core", bm_torus(R, 0.012, 128, 10), c["FX"], M["ring_core"],
+        w = to_object(f"FX_Ring_{i}_Core", bm_torus(R, 0.013, 160, 10), c["FX"], M["ring_core"],
                       (0, 0, z))
-        parent_to(g, r_empty)
-        parent_to(w, r_empty)
+        for o in (g, w):
+            parent_to(o, r_empty)
         rings.append(r_empty)
     return rings
 
 
-# --------------------------------------------------------------------------- stage
-def build_stage(c, focus_z=0.6):
+# ----------------------------------------------------------------------------- stage
+def build_stage(c, view="front"):
     scn = bpy.context.scene
     cam_data = bpy.data.cameras.new("Robot_Camera")
-    cam_data.lens = 50
+    cam_data.lens = 70
     cam = bpy.data.objects.new("Robot_Camera", cam_data)
     c["Stage"].objects.link(cam)
-    cam.location = (0, -10.5, focus_z + 0.4)
-    cam.rotation_euler = (rad(90) - math.atan2(0.4, 10.5), 0, 0)
+    target = Vector((0, 0, 0.95))
+    if view == "threequarter":
+        cam.location = target + Vector((-7.5, -11.5, 1.2))
+    else:
+        cam.location = target + Vector((0, -14.5, 0.35))
+    cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
     scn.camera = cam
 
-    def area(name, loc, target, energy, color, size):
+    def area(name, loc, tgt, energy, color, size):
         ld = bpy.data.lights.new(name, "AREA")
         ld.energy, ld.color, ld.size = energy, color, size
         lo = bpy.data.objects.new(name, ld)
         c["Stage"].objects.link(lo)
         lo.location = loc
-        d = Vector(target) - Vector(loc)
-        lo.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+        lo.rotation_euler = (Vector(tgt) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
         return lo
 
-    area("Light_Key", (-4.5, -6, 4.5), (0, 0, 1), 1400, (1.0, 0.93, 0.88), 4)
-    area("Light_Fill", (5, -5, 0.5), (0, 0, 0.5), 500, (1.0, 0.55, 0.5), 5)
-    area("Light_Rim_L", (-4.5, 4, 2.5), (0, 0, 1.2), 1800, (0.35, 0.55, 1.0), 3)
-    area("Light_Rim_R", (4.5, 4, 2.5), (0, 0, 1.2), 1800, (0.35, 0.55, 1.0), 3)
-    area("Light_Top", (0, 0.5, 6.5), (0, 0, 1.5), 700, (0.75, 0.85, 1.0), 3)
-    area("Light_Under", (0, -3, -3.5), (0, 0, 0), 400, (1.0, 0.2, 0.15), 3)
+    area("Light_Key", (-5, -7, 5), (0, 0, 1.2), 1600, (1.0, 0.93, 0.88), 4)
+    area("Light_Fill", (7, -4, -0.5), (0, 0, 0.3), 450, (0.65, 0.72, 1.0), 5)
+    area("Light_Rim_L", (-5, 4.5, 3.5), (0, 0, 1.6), 2600, (0.3, 0.5, 1.0), 3)
+    area("Light_Rim_R", (5, 4.5, 3.5), (0, 0, 1.6), 2600, (0.3, 0.5, 1.0), 3)
+    area("Light_Top", (0, 0.5, 7.5), (0, 0, 2), 900, (0.7, 0.82, 1.0), 3)
+    area("Light_Under", (0, -3, -4), (0, 0, 0), 500, (1.0, 0.2, 0.12), 3)
 
     world = scn.world or bpy.data.worlds.new("World")
     scn.world = world
-    try:
-        world.use_nodes = True
-    except Exception:
-        pass
-    bg = world.node_tree.nodes.get("Background")
+    bg = _nodes(world).nodes.get("Background")
     if bg:
-        bg.inputs[0].default_value = (0.004, 0.005, 0.009, 1)
+        bg.inputs[0].default_value = (0.003, 0.004, 0.008, 1)
         bg.inputs[1].default_value = 1.0
 
 
-# --------------------------------------------------------------------------- animation
-def animate(rig, arms, rings, head, frames=120):
+def setup_bloom():
+    """Compositor bloom so the LEDs, strips and rings glow like the reference."""
+    scn = bpy.context.scene
+    try:
+        if hasattr(scn, "compositing_node_group"):           # Blender 5.x
+            ng = bpy.data.node_groups.get("Robot_Bloom") or bpy.data.node_groups.new(
+                "Robot_Bloom", "CompositorNodeTree")
+            ng.nodes.clear()
+            if not ng.interface.items_tree:
+                ng.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+            rl = ng.nodes.new("CompositorNodeRLayers")
+            gl = ng.nodes.new("CompositorNodeGlare")
+            out = ng.nodes.new("NodeGroupOutput")
+            gl.inputs["Type"].default_value = "Bloom"
+            gl.inputs["Threshold"].default_value = 1.6
+            gl.inputs["Strength"].default_value = 0.35
+            gl.inputs["Size"].default_value = 0.4
+            ng.links.new(rl.outputs["Image"], gl.inputs["Image"])
+            ng.links.new(gl.outputs[0], out.inputs[0])
+            scn.compositing_node_group = ng
+        else:                                                 # Blender 4.x
+            scn.use_nodes = True
+            nt = scn.node_tree
+            rl = nt.nodes.get("Render Layers")
+            comp = nt.nodes.get("Composite")
+            gl = nt.nodes.new("CompositorNodeGlare")
+            gl.glare_type = "BLOOM" if hasattr(gl, "glare_type") else gl.glare_type
+            gl.threshold = 1.0
+            nt.links.new(rl.outputs["Image"], gl.inputs["Image"])
+            nt.links.new(gl.outputs[0], comp.inputs["Image"])
+    except Exception as exc:  # bloom is cosmetic; never fail the build over it
+        print("Bloom setup skipped:", exc)
+
+
+# ----------------------------------------------------------------------------- animation
+def animate(rig, arms, rings, head, style, frames=120):
     scn = bpy.context.scene
     scn.frame_start, scn.frame_end = 1, frames
     scn.render.fps = 24
     tau = 2 * math.pi
     for f in range(1, frames + 2, 4):
         t = (f - 1) / frames
-        rig["torso"].location.z = 0.08 * math.sin(tau * t)
+        rig["torso"].location.z = 0.07 * math.sin(tau * t)
         rig["torso"].keyframe_insert("location", index=2, frame=f)
-        head.rotation_euler = (rad(3) * math.sin(tau * t + 1.0), 0, rad(6) * math.sin(tau * t))
+        head.rotation_euler = (rad(3) * math.sin(tau * t + 1.0), 0, rad(5) * math.sin(tau * t))
         head.keyframe_insert("rotation_euler", frame=f)
-        for i, (arm, s) in enumerate(arms):
-            arm.location.z = 0.06 * math.sin(tau * t + 0.9 + i * 1.4)
-            arm.keyframe_insert("location", index=2, frame=f)
+        if style == "floating":
+            for i, arm in enumerate(arms):
+                arm.location.z = ARM_Z + 0.05 * math.sin(tau * t + 0.9 + i * 1.4)
+                arm.keyframe_insert("location", index=2, frame=f)
         for i, rg in enumerate(rings):
             rg.rotation_euler.z = tau * t * (1 if i % 2 == 0 else -1)
             rg.keyframe_insert("rotation_euler", index=2, frame=f)
-            s = 1 + 0.04 * math.sin(tau * t * 2 + i)
-            rg.scale = (s, s, 1)
+            sc = 1 + 0.04 * math.sin(tau * t * 2 + i)
+            rg.scale = (sc, sc, 1)
             rg.keyframe_insert("scale", frame=f)
     scn.frame_set(1)
 
 
-# --------------------------------------------------------------------------- render
+# ----------------------------------------------------------------------------- render
 def setup_render(samples, res_pct):
     scn = bpy.context.scene
     scn.render.engine = "CYCLES"
     scn.cycles.samples = samples
     scn.cycles.use_denoising = True
     scn.cycles.device = "CPU"
-    scn.render.resolution_x, scn.render.resolution_y = 1200, 1560
+    scn.cycles.transparent_max_bounces = 32
+    scn.render.resolution_x, scn.render.resolution_y = 1514, 2000
     scn.render.resolution_percentage = res_pct
-    scn.render.film_transparent = False
     scn.view_settings.view_transform = "AgX"
     try:
         scn.view_settings.look = "AgX - Punchy"
@@ -612,21 +860,21 @@ def setup_render(samples, res_pct):
 
 def main():
     args = get_args()
-    headless = bpy.app.background
-    if headless:
+    if bpy.app.background:
         clear_default_scene()
+    style = args["arms"] if args["arms"] in ("floating", "connected") else "floating"
     c = reset_collection()
     M = build_materials()
-    rig = {}
-    rig["root"] = empty("Rig_Root", c["Rig"], (0, 0, 0), size=0.6)
+    rig = {"root": empty("Rig_Root", c["Rig"], (0, 0, 0), size=0.6)}
     rig["torso"] = empty("Rig_Torso", c["Rig"], (0, 0, 0), parent=rig["root"], size=0.5)
     head = build_head(c, M, rig)
     build_body(c, M, rig)
-    arms = [(build_arm(c, M, rig, 1, "L"), 1), (build_arm(c, M, rig, -1, "R"), -1)]
+    arms = [build_arm(c, M, rig, 1, "L", style), build_arm(c, M, rig, -1, "R", style)]
     rings = build_fx(c, M, rig)
-    build_stage(c)
-    animate(rig, arms, rings, head)
+    build_stage(c, args["view"])
+    animate(rig, arms, rings, head, style)
     setup_render(args["samples"], args["res"])
+    setup_bloom()
     if args["blend"]:
         bpy.ops.wm.save_as_mainfile(filepath=args["blend"])
     if args["render"]:
