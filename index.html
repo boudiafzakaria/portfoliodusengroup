@@ -28,7 +28,7 @@ header{position:absolute;top:0;left:0;right:0;z-index:5}
 .hero .wrap{position:relative;z-index:3}
 .stage{--hide:31%;--show:113%;--right-end:100%;--fade-x:linear-gradient(90deg,transparent 0,transparent var(--hide),rgba(0,0,0,.12) calc(var(--hide) + (var(--show) - var(--hide)) * .22),rgba(0,0,0,.45) 68%,rgba(0,0,0,.85) 84%,#0a0b09 100%)}
 .stage{position:relative;overflow:hidden}
-.hero-photo{position:absolute;top:0;left:31.5vw;width:89vw;aspect-ratio:585/958;z-index:0;pointer-events:none;background:url(assets/me.png) center top/cover no-repeat;opacity:.76;filter:blur(.7px);--feather:linear-gradient(90deg,transparent 14%,rgba(0,0,0,.55) 27%,#000 42%),linear-gradient(180deg,rgba(0,0,0,.15) 0,#000 11%,#000 50%,rgba(0,0,0,.5) 66%,rgba(0,0,0,.18) 80%,transparent 94%);-webkit-mask-image:var(--feather);mask-image:var(--feather);-webkit-mask-composite:source-in;mask-composite:intersect}
+.hero-photo{position:absolute;inset:0;z-index:0;pointer-events:none;background:url(assets/me.png) 31.5vw 0/89vw auto no-repeat fixed;opacity:.76;--fs:calc(100svh + 60px);--fl:min(46vh,420px);--feather:linear-gradient(90deg,transparent 44%,rgba(0,0,0,.55) 55.5%,#000 69%),linear-gradient(180deg,rgba(0,0,0,.15) 0,#000 150px,#000 var(--fs),rgba(0,0,0,.55) calc(var(--fs) + var(--fl) * .4),rgba(0,0,0,.15) calc(var(--fs) + var(--fl) * .75),transparent calc(var(--fs) + var(--fl)));-webkit-mask-image:var(--feather);mask-image:var(--feather);-webkit-mask-composite:source-in;mask-composite:intersect}
 main>section,footer{position:relative;z-index:1}
 .stage .intro{position:relative;z-index:3}
 .statement{text-shadow:0 2px 24px rgba(10,11,9,.9)}
@@ -46,7 +46,7 @@ main>section,footer{position:relative;z-index:1}
 .dots a{width:11px;height:11px;border-radius:50%;border:1.5px solid var(--acc);display:block;position:relative;transition:background .25s,transform .25s}
 .dots a.on{background:var(--acc);transform:scale(1.25)}
 .dots a.on::after{content:"";position:absolute;inset:-6px;border:1px solid var(--acc);border-radius:50%}
-@media(max-width:650px){.hero{padding:110px 0 70px;align-items:flex-end}.hero-photo{left:-20vw;width:140vw;opacity:.5}.dots{display:none}}
+@media(max-width:650px){.hero{padding:110px 0 70px;align-items:flex-end}.hero-photo{background-position:-20vw 0;background-size:140vw auto;opacity:.5;--feather:linear-gradient(180deg,rgba(0,0,0,.15) 0,#000 120px,#000 var(--fs),rgba(0,0,0,.5) calc(var(--fs) + var(--fl) * .4),transparent calc(var(--fs) + var(--fl)))}.dots{display:none}}
 h1,h2,h3,p{margin-top:0}
 h1,h2{font-family:var(--head);line-height:.9;letter-spacing:-.055em}
 h1{font-size:clamp(54px,12.2vw,170px);font-weight:800;margin:0;max-width:1200px;overflow-wrap:anywhere}
@@ -132,6 +132,12 @@ footer{padding:38px 0 24px}
   const paragraphs = document.querySelectorAll('.statement p');
   if ('IntersectionObserver' in window) { const observer = new IntersectionObserver(entries => { entries.forEach(entry => { if (entry.isIntersecting) { entry.target.classList.add('visible'); observer.unobserve(entry.target); } }); }, { threshold: .12 }); paragraphs.forEach(p => observer.observe(p)); }
   else { paragraphs.forEach(p => p.classList.add('visible')); }
+
+  // Photo feather starts exactly at "A little about my practice"
+  const photo = document.querySelector('.hero-photo'), kicker = document.querySelector('#about .section-kicker');
+  const setFeather = () => { if (photo && kicker) photo.style.setProperty('--fs', (kicker.getBoundingClientRect().top - photo.getBoundingClientRect().top) + 'px'); };
+  setFeather(); addEventListener('resize', setFeather); addEventListener('load', setFeather);
+  if (document.fonts) document.fonts.ready.then(setFeather);
 })();
 </script>
 </body>
