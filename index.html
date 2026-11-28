@@ -33,7 +33,7 @@ header{position:absolute;top:0;left:0;right:0;z-index:5}
 .hero-frame{position:absolute;z-index:2;pointer-events:none;border:3px solid var(--acc);left:clamp(36%,42vw,46%);top:15%;bottom:11%;width:min(30vw,430px)}
 .hello{display:flex;align-items:center;gap:16px;font:600 clamp(13px,1.3vw,17px) var(--body);letter-spacing:.14em;text-transform:uppercase;margin-bottom:clamp(14px,2vw,26px)}
 .hello::before{content:"";width:clamp(34px,5vw,70px);height:2px;background:var(--acc)}
-.hero h1{font-size:clamp(58px,13.5vw,230px);line-height:.84;letter-spacing:-.06em;-webkit-text-stroke:.025em currentColor;max-width:none;overflow-wrap:normal;text-shadow:0 6px 40px rgba(0,0,0,.55)}
+.hero h1{font-family:'Bricolage Grotesque','Arial Black',Impact,sans-serif;font-weight:800;font-size:clamp(58px,13.5vw,230px);line-height:.84;letter-spacing:-.06em;-webkit-text-stroke:.025em currentColor;max-width:none;overflow-wrap:normal;text-shadow:0 6px 40px rgba(0,0,0,.55)}
 .hero h1 .a{color:var(--acc)}
 .hero-sub{color:var(--ink);font-size:clamp(14px,1.4vw,18px);margin:clamp(22px,3vw,40px) 0 22px;opacity:.85}
 .hero-social{display:flex;gap:12px}
@@ -92,7 +92,7 @@ h1 span{display:inline-block;animation:rise .9s cubic-bezier(.2,.8,.2,1) both}
 .contact-link svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 footer{padding:38px 0 24px}
 .footer-row{display:flex;justify-content:space-between;align-items:center;gap:20px;color:var(--mute);font-size:12px}
-.footer-name{font:800 clamp(44px,11vw,150px)/.9 var(--head);letter-spacing:-.065em;color:var(--ink);margin:55px 0 0;white-space:nowrap}
+.footer-name{font-family:'Bricolage Grotesque','Arial Black',Impact,sans-serif;font-size:clamp(44px,11vw,150px);font-weight:800;line-height:.9;letter-spacing:-.065em;color:var(--ink);margin:55px 0 0;white-space:nowrap}
 @media(max-width:650px){.nav{height:66px}.nav-note{display:none}.hero{min-height:57vh;padding-top:125px}.hero-meta{align-items:flex-start;flex-direction:column;gap:8px}.section-head,.reel-head{align-items:flex-start;flex-direction:column}.statement{text-align:left;hyphens:none}.footer-row{align-items:flex-start}.footer-name{font-size:18vw}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}.mq .track{animation:mq 30s linear infinite!important}.cl .track{animation-duration:60s!important}}
 </style>
